@@ -1,35 +1,61 @@
-"""Database engine/session helpers with safe initialization."""
+"""SQLite connection helpers with safe initialization."""
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
-from sqlalchemy import create_engine
-from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, sessionmaker
-
 from ai_eod_assistant.config.settings import get_settings
-from ai_eod_assistant.database.models import Base
 
 
-def _ensure_sqlite_parent(database_url: str) -> None:
-    if not database_url.startswith("sqlite:///"):
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS user_inputs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL,
+    input_type TEXT NOT NULL DEFAULT 'text',
+    content TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS eod_reports (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    date TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    ai_provider TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_eod_reports_date ON eod_reports(date);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+def get_database_path(database_path: str | None = None) -> Path:
+    """Resolve the configured SQLite database path."""
+    raw_path = database_path or get_settings().database_path
+    path = Path(raw_path)
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    return path
+
+
+def get_connection(database_path: str | None = None) -> sqlite3.Connection:
+    """Open a SQLite connection with row access by column name."""
+    path = get_database_path(database_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def initialize_database(connection: sqlite3.Connection | None = None) -> None:
+    """Create missing tables and indexes without dropping existing data."""
+    if connection is None:
+        with get_connection() as owned_connection:
+            owned_connection.executescript(SCHEMA_SQL)
+            owned_connection.commit()
         return
-    db_path = Path(database_url.removeprefix("sqlite:///"))
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-
-
-def get_engine(database_url: str | None = None) -> Engine:
-    """Create a SQLAlchemy engine for the configured SQLite database."""
-    url = database_url or get_settings().database_url
-    _ensure_sqlite_parent(url)
-    return create_engine(url, future=True, connect_args={"check_same_thread": False} if url.startswith("sqlite") else {})
-
-
-def initialize_database(engine: Engine | None = None) -> None:
-    """Create missing tables without dropping existing data."""
-    Base.metadata.create_all(engine or get_engine())
-
-
-def get_session_factory(engine: Engine | None = None) -> sessionmaker[Session]:
-    """Return a configured SQLAlchemy session factory."""
-    return sessionmaker(bind=engine or get_engine(), autoflush=False, autocommit=False, future=True)
+    connection.executescript(SCHEMA_SQL)
+    connection.commit()

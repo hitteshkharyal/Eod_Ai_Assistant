@@ -1,29 +1,34 @@
 """Streamlit entry point for the Phase 1 online AI EOD Assistant MVP."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import date
+from typing import Iterator
 
 import streamlit as st
 
-from ai_eod_assistant.ai.eod_generator import EODGenerator
 from ai_eod_assistant.ai.gemini import GeminiProvider
 from ai_eod_assistant.config.settings import get_settings
-from ai_eod_assistant.database.db import get_session_factory, initialize_database
-from ai_eod_assistant.database.repositories import EODReportRepository, SettingsRepository, UserInputRepository
-from ai_eod_assistant.processing.context import build_text_evidence
+from ai_eod_assistant.backend.eod_service import EODService
+from ai_eod_assistant.database.db import get_connection
 
 
-def _session():
-    initialize_database()
-    return get_session_factory()()
+@contextmanager
+def service_context() -> Iterator[EODService]:
+    """Yield an initialized backend service and close its SQLite connection."""
+    connection = get_connection()
+    try:
+        yield EODService(connection)
+    finally:
+        connection.close()
 
 
 def render_dashboard() -> None:
     st.title("AI EOD Assistant")
     today = date.today()
-    with _session() as session:
-        inputs = UserInputRepository(session).list_for_date(today)
-        reports = EODReportRepository(session).list_recent(5)
+    with service_context() as service:
+        inputs = service.build_preview(today).inputs
+        reports = service.recent_reports(5)
     st.metric("Today's text entries", len(inputs))
     st.subheader("Recent reports")
     for report in reports:
@@ -37,8 +42,8 @@ def render_add_activity() -> None:
         if not content.strip():
             st.warning("Please enter work details before saving.")
             return
-        with _session() as session:
-            UserInputRepository(session).add_text(content)
+        with service_context() as service:
+            service.add_text_activity(content)
         st.success("Activity saved as confirmed user-provided evidence.")
 
 
@@ -48,9 +53,9 @@ def render_generate_eod() -> None:
     settings = get_settings()
     api_key = st.session_state.get("gemini_api_key") or settings.gemini_api_key
     model = st.session_state.get("gemini_model") or settings.gemini_model
-    with _session() as session:
-        user_inputs = UserInputRepository(session).list_for_date(report_date)
-    evidence = build_text_evidence(user_inputs)
+    with service_context() as service:
+        preview = service.build_preview(report_date)
+    evidence = preview.evidence
     with st.expander("Evidence that will be sent to Gemini", expanded=True):
         st.code(evidence or "No confirmed evidence for this date yet.")
     if st.button("Generate and save EOD", type="primary"):
@@ -59,19 +64,18 @@ def render_generate_eod() -> None:
             return
         try:
             provider = GeminiProvider(api_key=api_key, model=model)
-            report = EODGenerator(provider).generate_report(report_date, evidence)
-            with _session() as session:
-                EODReportRepository(session).save(report_date, report, f"gemini:{model}")
+            with service_context() as service:
+                saved_report = service.generate_and_save_eod(report_date, provider, f"gemini:{model}")
             st.success("EOD generated and saved.")
-            st.markdown(report)
+            st.markdown(saved_report.content)
         except Exception as exc:  # noqa: BLE001 - UI should show friendly provider failures.
             st.error(f"Could not generate EOD: {exc}")
 
 
 def render_history() -> None:
     st.header("EOD History")
-    with _session() as session:
-        reports = EODReportRepository(session).list_recent(30)
+    with service_context() as service:
+        reports = service.recent_reports(30)
     if not reports:
         st.info("No EOD reports saved yet.")
     for report in reports:
@@ -88,8 +92,8 @@ def render_settings() -> None:
     if st.button("Apply settings"):
         st.session_state["gemini_api_key"] = api_key.strip()
         st.session_state["gemini_model"] = model.strip() or settings.gemini_model
-        with _session() as session:
-            SettingsRepository(session).set("gemini_model", st.session_state["gemini_model"])
+        with service_context() as service:
+            service.save_model_setting(st.session_state["gemini_model"])
         st.success("Settings applied for this session.")
 
 

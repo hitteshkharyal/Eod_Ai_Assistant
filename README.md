@@ -5,13 +5,14 @@ Phase 1 is an online MVP for preparing factual daily End-of-Day reports from exp
 ## What is included in Phase 1
 
 - Streamlit desktop-friendly web UI
+- Backend service layer for the Phase 1 EOD workflow
 - SQLite persistence with safe table creation
 - User-entered text activity capture
 - Gemini API provider behind an `AIProvider` abstraction
 - Factual EOD prompt with evidence priority rules
 - Save and view generated EOD history
 - Session/.env-based settings without hardcoded secrets
-- Basic tests for core logic
+- Basic backend and snapshot tests for core logic
 
 ## Privacy stance
 
@@ -54,6 +55,8 @@ streamlit run ai_eod_assistant/app.py
 ```bash
 pytest
 ```
+
+Snapshot tests live in `ai_eod_assistant/tests/snapshots/` and verify the stable prompt/evidence/report contracts used by the backend service.
 
 ## Future milestones
 
